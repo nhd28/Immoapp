@@ -26,6 +26,8 @@ document.addEventListener('click', (e) => {
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const eur = (v, d = 0) => (v == null ? '–' : new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR', maximumFractionDigits: d }).format(v));
 const nf = (v, d = 0) => (v == null ? '–' : new Intl.NumberFormat('de-DE', { maximumFractionDigits: d, minimumFractionDigits: d }).format(v));
+// Eingabefelder mit Dezimalkomma, passend zur Auswertung auf dem Server
+const numInput = (v) => (v == null ? '' : String(v).replace('.', ','));
 const pct = (v) => (v == null ? '–' : `${nf(v * 100, 2)} %`);
 const date = (s) => (s ? new Date(`${s.replace(' ', 'T')}Z`).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' }) : '');
 const status = (k) => CONFIG.statuses.find((s) => s.key === k) || { key: k, label: k, color: '#64748b' };
@@ -365,14 +367,14 @@ async function renderDetail(id, keepScroll = false) {
             <div class="full"><label>Adresse</label><input name="address" value="${esc(p.address)}" /></div>
             <div><label>Ort</label><input name="city" value="${esc(p.city)}" /></div>
             <div><label>Objektart</label><select name="type">${['', 'Eigentumswohnung', 'Einfamilienhaus', 'Mehrfamilienhaus', 'Wohn- und Geschäftshaus', 'Gewerbe', 'Grundstück', 'Sonstiges'].map((t) => `<option ${t === (p.type || '') ? 'selected' : ''} value="${t}">${t || '–'}</option>`).join('')}</select></div>
-            <div><label>Kaufpreis (€)</label><input name="price" inputmode="decimal" value="${p.price ?? ''}" /></div>
-            <div><label>Wohnfläche (m²)</label><input name="living_area" inputmode="decimal" value="${p.living_area ?? ''}" /></div>
-            <div><label>Grundstück (m²)</label><input name="plot_area" inputmode="decimal" value="${p.plot_area ?? ''}" /></div>
-            <div><label>Zimmer</label><input name="rooms" inputmode="decimal" value="${p.rooms ?? ''}" /></div>
+            <div><label>Kaufpreis (€)</label><input name="price" inputmode="decimal" value="${numInput(p.price)}" /></div>
+            <div><label>Wohnfläche (m²)</label><input name="living_area" inputmode="decimal" value="${numInput(p.living_area)}" /></div>
+            <div><label>Grundstück (m²)</label><input name="plot_area" inputmode="decimal" value="${numInput(p.plot_area)}" /></div>
+            <div><label>Zimmer</label><input name="rooms" inputmode="decimal" value="${numInput(p.rooms)}" /></div>
             <div><label>Einheiten</label><input name="units" inputmode="numeric" value="${p.units ?? ''}" /></div>
             <div><label>Baujahr</label><input name="year_built" inputmode="numeric" value="${p.year_built ?? ''}" /></div>
-            <div><label>Kaltmiete p. a. (€)</label><input name="rent_yearly" inputmode="decimal" value="${p.rent_yearly ?? ''}" /></div>
-            <div><label>Hausgeld / Monat (€)</label><input name="hausgeld" inputmode="decimal" value="${p.hausgeld ?? ''}" /></div>
+            <div><label>Kaltmiete p. a. (€)</label><input name="rent_yearly" inputmode="decimal" value="${numInput(p.rent_yearly)}" /></div>
+            <div><label>Hausgeld / Monat (€)</label><input name="hausgeld" inputmode="decimal" value="${numInput(p.hausgeld)}" /></div>
             <div><label>Energieklasse</label><input name="energy_class" value="${esc(p.energy_class)}" /></div>
             <div><label>Quelle / Makler</label><input name="source" value="${esc(p.source)}" /></div>
             <div class="full"><label>Kontakt</label><input name="contact" value="${esc(p.contact)}" /></div>

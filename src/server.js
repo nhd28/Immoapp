@@ -12,7 +12,14 @@ const USERS = (process.env.APP_USERS || 'Ich,Matthias').split(',').map((s) => s.
 const PASSWORD = process.env.APP_PASSWORD || '';
 const SECRET = process.env.APP_SECRET || crypto.createHash('sha256').update(`immo:${PASSWORD}`).digest('hex');
 
+// Im Internet nie ohne Passwort starten – sonst wären alle Exposés öffentlich.
+if (!PASSWORD && (process.env.NODE_ENV === 'production' || process.env.RENDER)) {
+  console.error('APP_PASSWORD fehlt – die App startet online nicht ohne Passwort.');
+  process.exit(1);
+}
+
 const app = express();
+app.set('trust proxy', 1); // req.ip hinter dem Hosting-Proxy, nicht vom Client fälschbar
 app.use(express.json({ limit: '1mb' }));
 
 // ---------- Login (gemeinsames Passwort + Name) ----------
@@ -26,8 +33,16 @@ function readUser(req) {
   const name = Buffer.from(b64, 'base64url').toString();
   const expected = sign(name);
   if (sig.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
-  return name;
+  return USERS.includes(name) ? name : null;
 }
+
+// Bremse gegen Passwort-Raten: max. 20 Fehlversuche je IP in 15 Minuten
+const LOGIN_WINDOW = 15 * 60 * 1000;
+const LOGIN_MAX = 20;
+const loginFails = new Map();
+setInterval(() => {
+  for (const [ip, f] of loginFails) if (f.until < Date.now()) loginFails.delete(ip);
+}, LOGIN_WINDOW).unref();
 
 app.get('/healthz', (req, res) => res.type('text').send('ok'));
 
@@ -36,13 +51,23 @@ app.get('/api/config', (req, res) => {
 });
 
 app.post('/api/login', (req, res) => {
-  const name = String(req.body?.name || '').trim().slice(0, 40);
-  if (!name) return res.status(400).json({ error: 'Bitte Namen angeben' });
+  const input = String(req.body?.name || '').trim().toLowerCase();
+  if (!input) return res.status(400).json({ error: 'Bitte Namen angeben' });
+  const prev = loginFails.get(req.ip);
+  const fails = prev && prev.until > Date.now() ? prev : { count: 0, until: Date.now() + LOGIN_WINDOW };
+  if (fails.count >= LOGIN_MAX) return res.status(429).json({ error: 'Zu viele Fehlversuche – bitte in 15 Minuten erneut versuchen' });
   if (PASSWORD) {
     const a = Buffer.from(String(req.body?.password || ''));
     const b = Buffer.from(PASSWORD);
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return res.status(401).json({ error: 'Falsches Passwort' });
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      fails.count += 1;
+      loginFails.set(req.ip, fails);
+      return res.status(401).json({ error: 'Falsches Passwort' });
+    }
   }
+  const name = USERS.find((u) => u.toLowerCase() === input);
+  if (!name) return res.status(403).json({ error: `Unbekannter Name – möglich sind: ${USERS.join(', ')}` });
+  loginFails.delete(req.ip);
   const secure = req.secure || req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
   res.setHeader('Set-Cookie', `immo_session=${makeToken(name)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000${secure}`);
   res.json({ user: name });
@@ -106,17 +131,20 @@ function saveFiles(propertyId, files, user, forcedKind) {
 // ---------- Hilfen ----------
 const FIELDS = ['title', 'address', 'city', 'type', 'price', 'living_area', 'plot_area', 'rooms', 'units', 'year_built', 'rent_yearly', 'hausgeld', 'energy_class', 'source', 'link', 'contact', 'notes'];
 const NUMERIC = new Set(['price', 'living_area', 'plot_area', 'rooms', 'units', 'year_built', 'rent_yearly', 'hausgeld']);
+// Deutsche Schreibweise (450.000 / 3,5) ebenso wie 3.5 verstehen
+function parseNumber(v) {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  let t = String(v).replace(/[\s€]/g, '');
+  if (t.includes(',') || /^-?\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, '').replace(',', '.');
+  return t !== '' && Number.isFinite(Number(t)) ? Number(t) : null;
+}
 function cleanFields(body) {
   const out = {};
   for (const k of FIELDS) {
     if (!(k in body)) continue;
     let v = body[k];
     if (NUMERIC.has(k)) {
-      if (v === '' || v == null) v = null;
-      else {
-        v = Number(String(v).replace(/\./g, '').replace(',', '.'));
-        if (!Number.isFinite(v)) v = null;
-      }
+      v = v == null ? null : parseNumber(v);
     } else v = v == null ? null : String(v).slice(0, 5000);
     out[k] = v;
   }
