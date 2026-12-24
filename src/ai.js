@@ -1,9 +1,8 @@
 // Optionale KI-Auswertung von Exposés mit Claude.
 // Aktiv, sobald ANTHROPIC_API_KEY gesetzt ist.
 import Anthropic from '@anthropic-ai/sdk';
-import fs from 'node:fs';
-import path from 'node:path';
-import { db, UPLOAD_DIR, logActivity } from './db.js';
+import { all, get, now, logActivity } from './db.js';
+import { read } from './storage.js';
 
 export const aiEnabled = () => Boolean(process.env.ANTHROPIC_API_KEY || process.env.ANTHROPIC_AUTH_TOKEN);
 const MODEL = process.env.CLAUDE_MODEL || 'claude-opus-5-5';
@@ -53,15 +52,15 @@ Lies die beigefügten Exposé-Dokumente vollständig.
 Schreibe alle Texte auf Deutsch, knapp und konkret. "questions" sind Fragen an den Makler/Verkäufer, "missing_documents" fehlende Unterlagen für die Prüfung.`;
 
 export async function analyzeProperty(propertyId, user) {
-  const property = db.prepare('SELECT * FROM properties WHERE id = ?').get(propertyId);
+  const property = await get('SELECT * FROM properties WHERE id = ?', propertyId);
   if (!property) throw new Error('Immobilie nicht gefunden');
-  const pdfs = db.prepare("SELECT * FROM files WHERE property_id = ? AND kind = 'expose' AND mime = 'application/pdf' ORDER BY id").all(propertyId);
+  const pdfs = await all("SELECT * FROM files WHERE property_id = ? AND kind = 'expose' AND mime = 'application/pdf' ORDER BY id", propertyId);
   if (!pdfs.length) throw new Error('Kein Exposé-PDF vorhanden');
 
   const content = [];
   let total = 0;
   for (const f of pdfs) {
-    const buf = fs.readFileSync(path.join(UPLOAD_DIR, f.stored_name));
+    const buf = await read(f.stored_name);
     if (total + buf.length > MAX_PDF_BYTES) break;
     total += buf.length;
     content.push({ type: 'document', title: f.original_name || undefined, source: { type: 'base64', media_type: 'application/pdf', data: buf.toString('base64') } });
@@ -73,7 +72,7 @@ export async function analyzeProperty(propertyId, user) {
   );
   content.push({ type: 'text', text: `Bereits erfasste Angaben (können unvollständig sein): ${JSON.stringify(known)}\nBitte analysiere das Exposé.` });
 
-  db.prepare("UPDATE properties SET ai_status = 'running', ai_error = NULL WHERE id = ?").run(propertyId);
+  await all("UPDATE properties SET ai_status = 'running', ai_error = NULL WHERE id = ?", propertyId);
 
   try {
     const client = new Anthropic();
@@ -102,17 +101,18 @@ export async function analyzeProperty(propertyId, user) {
       fill[k] = v;
     }
     const cols = Object.keys(fill);
-    db.prepare(
-      `UPDATE properties SET ai_status = 'done', ai_analysis = ?, ai_at = datetime('now')${cols.map((c) => `, ${c} = ?`).join('')} WHERE id = ?`,
-    ).run(JSON.stringify(result), ...cols.map((c) => fill[c]), propertyId);
-    logActivity(propertyId, user, 'ai', `KI-Analyse abgeschlossen (Score ${result.assessment.score}/10)`);
+    await all(
+      `UPDATE properties SET ai_status = 'done', ai_analysis = ?, ai_at = ?${cols.map((c) => `, ${c} = ?`).join('')} WHERE id = ?`,
+      JSON.stringify(result), now(), ...cols.map((c) => fill[c]), propertyId,
+    );
+    await logActivity(propertyId, user, 'ai', `KI-Analyse abgeschlossen (Score ${result.assessment.score}/10)`);
     return result;
   } catch (err) {
     let message = err.message;
     if (err instanceof Anthropic.AuthenticationError) message = 'API-Key ungültig';
     else if (err instanceof Anthropic.RateLimitError) message = 'Rate-Limit erreicht – bitte später erneut versuchen';
     else if (err instanceof Anthropic.APIError) message = `API-Fehler: ${err.message}`;
-    db.prepare("UPDATE properties SET ai_status = 'error', ai_error = ? WHERE id = ?").run(message, propertyId);
+    await all("UPDATE properties SET ai_status = 'error', ai_error = ? WHERE id = ?", message, propertyId);
     throw new Error(message);
   }
 }

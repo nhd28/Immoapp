@@ -27,7 +27,7 @@ APP_PASSWORD=geheim APP_USERS="DeinName,Matthias" npm start
 # → http://localhost:3000
 ```
 
-Alle Daten (SQLite-Datenbank + Uploads) liegen in `./data` (über `DATA_DIR` änderbar) – diesen Ordner sichern.
+Ohne weitere Einstellungen liegen alle Daten (SQLite-Datenbank + Uploads) in `./data` (über `DATA_DIR` änderbar) – diesen Ordner sichern.
 
 ### Konfiguration
 
@@ -37,26 +37,51 @@ Alle Daten (SQLite-Datenbank + Uploads) liegen in `./data` (über `DATA_DIR` än
 | `APP_PASSWORD` | Gemeinsames Passwort. Online (`NODE_ENV=production`) startet die App nur mit Passwort. |
 | `ANTHROPIC_API_KEY` | Aktiviert die KI-Analyse der Exposés |
 | `CLAUDE_MODEL` | Optional, Standard `claude-opus-5-5` |
+| `DATABASE_URL`, `SUPABASE_SECRET_KEY` | Daten bei Supabase statt in `DATA_DIR` ablegen (siehe Hosting) |
 | `PORT`, `DATA_DIR` | Port und Datenverzeichnis |
 
 ## Gemeinsam nutzen (Hosting)
 
-### Render (empfohlen, ca. 7–8 $/Monat)
+### Kostenlos: Render + Supabase
 
-[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/nhd28/Immoapp)
+Die Website läuft im Gratis-Tarif von Render, Datenbank und Dateien liegen im Gratis-Tarif von Supabase.
 
-1. Konto auf [render.com](https://render.com) anlegen und GitHub verbinden.
-2. Auf den Button oben klicken (oder *New → Blueprint* und dieses Repository wählen). Render liest `render.yaml`.
-3. Beim Anlegen werden abgefragt:
-   - `APP_USERS` – eure Namen, z. B. `DeinName,Matthias` (nur diese können sich anmelden),
-   - `APP_PASSWORD` – euer gemeinsames Passwort (Pflicht, lang und zufällig wählen),
-   - `ANTHROPIC_API_KEY` – optional für die KI-Analyse.
-4. Die Adresse (`https://immo-pipeline-xxxx.onrender.com`) an Matthias schicken. In der nativen App
+1. **Supabase**: Auf [supabase.com](https://supabase.com) ein Projekt anlegen, Region *Frankfurt*. Das Datenbank-Passwort
+   generieren lassen und notieren (nur Buchstaben und Ziffern, Sonderzeichen stören in der Adresse).
+2. Dort zwei Werte kopieren:
+   - **Connect → Session pooler**: die Adresse `postgresql://postgres.…pooler.supabase.com:5432/postgres`,
+     darin `[YOUR-PASSWORD]` durch das Passwort ersetzen → `DATABASE_URL`. (Nicht *Direct connection*, die nutzt IPv6.)
+   - **Project Settings → API Keys → Secret key** (`sb_secret_…`) → `SUPABASE_SECRET_KEY`.
+3. **Render**: Auf [render.com](https://render.com) anmelden, GitHub verbinden und auf den Button klicken:
+
+   [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/nhd28/Immoapp)
+4. Die abgefragten Werte eintragen: `APP_USERS` (z. B. `DeinName,Matthias`), `APP_PASSWORD` (lang und zufällig),
+   `DATABASE_URL`, `SUPABASE_SECRET_KEY`, optional `ANTHROPIC_API_KEY`.
+5. Die Adresse (`https://immo-pipeline-xxxx.onrender.com`) an Matthias schicken. In der nativen App
    gebt ihr sie beim ersten Start ein (siehe `mobile/README.md`).
 
-Kosten (Stand Ende 2025, bitte auf render.com/pricing prüfen): *Starter*-Instanz (7 $/Monat) + Festplatte (5 GB, ca. 0,25 $/GB/Monat). Der kostenlose Plan reicht
-nicht, weil er keine dauerhafte Festplatte hat – Exposés und Bewertungen würden bei jedem Neustart verloren gehen.
-Render erstellt täglich Snapshots der Festplatte. Server-Standort: Frankfurt.
+Tabellen und der private Datei-Bucket `immo` werden automatisch angelegt. Beide Zugangsdaten nur bei Render eintragen, nie ins Repo.
+
+Grenzen: Nach 15 Minuten ohne Besuch schläft die Seite ein und braucht dann bis zu einer Minute zum Start. Supabase bietet 1 GB für
+Dateien, 500 MB für die Datenbank und pausiert Projekte nach einer Woche ohne Nutzung (im Supabase-Dashboard wieder starten).
+Der Gratis-Tarif enthält **keine Backups**: wichtige Unterlagen zusätzlich selbst aufbewahren.
+
+### Render mit Festplatte (ca. 7–8 $/Monat)
+
+Schläft nicht ein, 5 GB Platz, tägliche Snapshots. In `render.yaml` `plan: starter` setzen, `DATABASE_URL` und
+`SUPABASE_SECRET_KEY` entfernen und ergänzen:
+
+```yaml
+    disk:
+      name: immo-data
+      mountPath: /var/data
+      sizeGB: 5
+    envVars:
+      - key: DATA_DIR
+        value: /var/data
+```
+
+Vorhandene Daten werden beim Wechsel nicht automatisch übernommen. Preise bitte auf render.com/pricing prüfen.
 
 Eigene Domain (z. B. `immo.deinname.de`): Render → Service → *Settings → Custom Domains*.
 
@@ -79,5 +104,5 @@ Zusätzlich lässt sich die Web-App auf iPhone/Android über „Zum Home-Bildsch
 
 ## Technik
 
-Express + `node:sqlite` (keine nativen Abhängigkeiten), Multer für Uploads, Frontend ohne Build-Schritt
+Express + `node:sqlite` oder Postgres (keine nativen Abhängigkeiten), Multer für Uploads, Frontend ohne Build-Schritt
 (`public/`), `@anthropic-ai/sdk` für die KI-Analyse.

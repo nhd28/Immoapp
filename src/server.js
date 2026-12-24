@@ -1,9 +1,9 @@
 import express from 'express';
 import multer from 'multer';
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
-import { db, UPLOAD_DIR, logActivity } from './db.js';
+import { all, get, now, ready, logActivity } from './db.js';
+import { UPLOAD_DIR, remote, store, remove, serve } from './storage.js';
 import { STATUSES, STATUS_KEYS, CRITERIA, statusLabel } from './statuses.js';
 import { aiEnabled, analyzeProperty } from './ai.js';
 
@@ -18,7 +18,15 @@ if (!PASSWORD && (process.env.NODE_ENV === 'production' || process.env.RENDER)) 
   process.exit(1);
 }
 
+// Ohne Festplatte und ohne Supabase wären auf Render nach jedem Neustart alle Daten weg.
+if (process.env.RENDER && !process.env.DATA_DIR && !(process.env.DATABASE_URL && remote)) {
+  console.error('Kein dauerhafter Speicher: DATABASE_URL und SUPABASE_SECRET_KEY setzen (oder Festplatte + DATA_DIR).');
+  process.exit(1);
+}
+
 const app = express();
+// Express 4 fängt Fehler aus async-Handlern nicht selbst ab
+const h = (fn) => (req, res, next) => fn(req, res, next).catch(next);
 app.set('trust proxy', 1); // req.ip hinter dem Hosting-Proxy, nicht vom Client fälschbar
 app.use(express.json({ limit: '1mb' }));
 
@@ -84,7 +92,12 @@ const requireUser = (req, res, next) => {
   if (!req.user) return res.status(401).json({ error: 'Nicht angemeldet' });
   next();
 };
-app.use('/api', requireUser);
+app.use('/api', requireUser, (req, res, next) => ready().then(() => next(), (err) => {
+  console.error('Datenbank nicht erreichbar:', err.message);
+  res.status(503).json({ error: err.code === '28P01'
+    ? 'Das Datenbank-Passwort in DATABASE_URL ist falsch.'
+    : 'Datenbank nicht erreichbar – falls das Supabase-Projekt pausiert ist, dort wieder starten.' });
+}));
 // Signierte, zeitlich begrenzte Datei-Links – für die native App, die PDFs im System-Viewer
 // (ohne Session-Cookie) öffnet.
 const FILE_LINK_TTL = 24 * 3600;
@@ -101,32 +114,32 @@ function fileAccess(req, res, next) {
   }
   return requireUser(req, res, next);
 }
-app.use('/files', fileAccess, express.static(UPLOAD_DIR, { maxAge: '7d', index: false }));
+app.use('/files', fileAccess, serve);
 
 // ---------- Uploads ----------
 const upload = multer({
   storage: multer.diskStorage({
     destination: UPLOAD_DIR,
-    filename: (req, file, cb) => cb(null, `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${path.extname(file.originalname).toLowerCase().slice(0, 10)}`),
+    filename: (req, file, cb) => cb(null, `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${path.extname(file.originalname).toLowerCase().replace(/[^a-z0-9.]/g, '').slice(0, 10)}`),
   }),
   limits: { fileSize: 50 * 1024 * 1024, files: 40 },
 });
 // multer liefert Dateinamen als latin1 – für Umlaute nach UTF-8 umwandeln
 const fixName = (n) => Buffer.from(n, 'latin1').toString('utf8');
 
-function saveFiles(propertyId, files, user, forcedKind) {
-  const insert = db.prepare('INSERT INTO files (property_id, kind, stored_name, original_name, mime, size, uploaded_by) VALUES (?, ?, ?, ?, ?, ?, ?)');
-  const saved = [];
+async function saveFiles(propertyId, files, user, forcedKind) {
+  if (!files.length) return;
+  const names = [];
   for (const f of files) {
     const kind = forcedKind || (f.mimetype.startsWith('image/') ? 'image' : f.mimetype === 'application/pdf' ? 'expose' : 'doc');
-    insert.run(propertyId, kind, f.filename, fixName(f.originalname), f.mimetype, f.size, user);
-    saved.push({ kind, name: fixName(f.originalname) });
+    await all('INSERT INTO files (property_id, kind, stored_name, original_name, mime, size, uploaded_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      propertyId, kind, f.filename, fixName(f.originalname), f.mimetype, f.size, user, now());
+    names.push(fixName(f.originalname));
   }
   // erstes Bild automatisch als Titelbild
-  const hasCover = db.prepare("SELECT 1 FROM files WHERE property_id = ? AND kind = 'image' AND is_cover = 1").get(propertyId);
-  if (!hasCover) db.prepare("UPDATE files SET is_cover = 1 WHERE id = (SELECT id FROM files WHERE property_id = ? AND kind = 'image' ORDER BY id LIMIT 1)").run(propertyId);
-  if (saved.length) logActivity(propertyId, user, 'upload', `${saved.length} Datei(en) hochgeladen: ${saved.map((s) => s.name).join(', ')}`);
-  return saved;
+  const hasCover = await get("SELECT 1 FROM files WHERE property_id = ? AND kind = 'image' AND is_cover = 1", propertyId);
+  if (!hasCover) await all("UPDATE files SET is_cover = 1 WHERE id = (SELECT id FROM files WHERE property_id = ? AND kind = 'image' ORDER BY id LIMIT 1)", propertyId);
+  await logActivity(propertyId, user, 'upload', `${names.length} Datei(en) hochgeladen: ${names.join(', ')}`);
 }
 
 // ---------- Hilfen ----------
@@ -152,8 +165,7 @@ function cleanFields(body) {
   return out;
 }
 
-function ratingSummary(propertyId) {
-  const rows = db.prepare('SELECT * FROM ratings WHERE property_id = ?').all(propertyId);
+function ratingSummary(rows) {
   const ratings = rows.map((r) => {
     const scores = JSON.parse(r.scores || '{}');
     const vals = Object.values(scores).filter((v) => v >= 1 && v <= 5);
@@ -163,32 +175,38 @@ function ratingSummary(propertyId) {
   return { ratings, avg: avgs.length ? avgs.reduce((a, b) => a + b, 0) / avgs.length : null };
 }
 
-function listItem(p) {
-  const cover = db.prepare("SELECT stored_name FROM files WHERE property_id = ? AND kind = 'image' ORDER BY is_cover DESC, id LIMIT 1").get(p.id);
-  const counts = db.prepare("SELECT SUM(kind = 'image') AS images, SUM(kind = 'expose') AS exposes FROM files WHERE property_id = ?").get(p.id);
-  const { ratings, avg } = ratingSummary(p.id);
+// files: Titelbild zuerst sortiert
+function listItem(p, files, ratingRows) {
+  const images = files.filter((f) => f.kind === 'image');
+  const cover = images[0];
+  const { ratings, avg } = ratingSummary(ratingRows);
   const ai = p.ai_analysis ? JSON.parse(p.ai_analysis) : null;
   return {
     id: p.id, title: p.title, city: p.city, address: p.address, type: p.type, price: p.price, living_area: p.living_area,
     rooms: p.rooms, rent_yearly: p.rent_yearly, status: p.status, created_by: p.created_by, created_at: p.created_at, updated_at: p.updated_at,
-    cover: cover ? `/files/${cover.stored_name}` : null, images: counts.images || 0, exposes: counts.exposes || 0,
+    cover: cover ? `/files/${cover.stored_name}` : null, images: images.length, exposes: files.filter((f) => f.kind === 'expose').length,
     rating_avg: avg, verdicts: ratings.map((r) => ({ user: r.user, verdict: r.verdict, avg: r.avg })),
     ai_status: p.ai_status, ai_score: ai?.assessment?.score ?? null,
   };
 }
 
-function fullProperty(id) {
-  const p = db.prepare('SELECT * FROM properties WHERE id = ?').get(id);
+async function fullProperty(id) {
+  const [p, fileRows, activity, ratingRows] = await Promise.all([
+    get('SELECT * FROM properties WHERE id = ?', id),
+    all('SELECT * FROM files WHERE property_id = ? ORDER BY is_cover DESC, id', id),
+    all('SELECT * FROM activity WHERE property_id = ? ORDER BY id DESC LIMIT 200', id),
+    all('SELECT * FROM ratings WHERE property_id = ? ORDER BY "user"', id),
+  ]);
   if (!p) return null;
-  const files = db.prepare('SELECT * FROM files WHERE property_id = ? ORDER BY is_cover DESC, id').all(id)
+  const files = fileRows
     .map((f) => ({ ...f, url: `/files/${f.stored_name}`, signed_url: signedFileUrl(f.stored_name) }));
-  const activity = db.prepare('SELECT * FROM activity WHERE property_id = ? ORDER BY id DESC LIMIT 200').all(id);
-  return { ...p, ai_analysis: p.ai_analysis ? JSON.parse(p.ai_analysis) : null, files, activity, ...ratingSummary(id) };
+  return { ...p, ai_analysis: p.ai_analysis ? JSON.parse(p.ai_analysis) : null, files, activity, ...ratingSummary(ratingRows) };
 }
 
-const getId = (req, res) => {
-  const id = Number(req.params.id);
-  if (!db.prepare('SELECT 1 FROM properties WHERE id = ?').get(id)) {
+const toId = (v) => (/^\d{1,9}$/.test(v) ? Number(v) : 0);
+const getId = async (req, res) => {
+  const id = toId(req.params.id);
+  if (!(await get('SELECT 1 FROM properties WHERE id = ?', id))) {
     res.status(404).json({ error: 'Immobilie nicht gefunden' });
     return null;
   }
@@ -196,106 +214,124 @@ const getId = (req, res) => {
 };
 
 function startAnalysis(id, user) {
-  analyzeProperty(id, user).catch((err) => console.error(`KI-Analyse #${id} fehlgeschlagen:`, err.message));
+  analyzeProperty(id, user).catch(async (err) => {
+    console.error(`KI-Analyse #${id} fehlgeschlagen:`, err.message);
+    await all("UPDATE properties SET ai_status = 'error', ai_error = ? WHERE id = ? AND ai_status = 'running'", err.userMessage || err.message, id);
+  }).catch((err) => console.error(err.message));
 }
 
-// ---------- API ----------
-app.get('/api/properties', (req, res) => {
-  res.json(db.prepare('SELECT * FROM properties ORDER BY updated_at DESC').all().map(listItem));
-});
+const touch = (id) => all('UPDATE properties SET updated_at = ? WHERE id = ?', now(), id);
 
-app.post('/api/properties', upload.array('files'), (req, res) => {
+// ---------- API ----------
+app.get('/api/properties', h(async (req, res) => {
+  const [props, files, ratings] = await Promise.all([
+    all('SELECT * FROM properties ORDER BY updated_at DESC, id DESC'),
+    all('SELECT property_id, kind, stored_name FROM files ORDER BY is_cover DESC, id'),
+    all('SELECT * FROM ratings ORDER BY "user"'),
+  ]);
+  const byProperty = (rows) => {
+    const map = new Map();
+    for (const r of rows) map.set(r.property_id, [...(map.get(r.property_id) || []), r]);
+    return (id) => map.get(id) || [];
+  };
+  const filesOf = byProperty(files);
+  const ratingsOf = byProperty(ratings);
+  res.json(props.map((p) => listItem(p, filesOf(p.id), ratingsOf(p.id))));
+}));
+
+app.post('/api/properties', upload.array('files'), h(async (req, res) => {
   const fields = cleanFields(req.body || {});
   const files = req.files || [];
   if (!fields.title) {
     const firstPdf = files.find((f) => f.mimetype === 'application/pdf');
     fields.title = firstPdf ? `Neues Exposé – ${fixName(firstPdf.originalname).replace(/\.pdf$/i, '')}` : 'Neues Exposé';
   }
+  await store(files);
   const cols = Object.keys(fields);
-  const { lastInsertRowid } = db.prepare(
-    `INSERT INTO properties (${cols.join(', ')}, status, created_by) VALUES (${cols.map(() => '?').join(', ')}, 'eingang', ?)`,
-  ).run(...cols.map((c) => fields[c]), req.user);
-  const id = Number(lastInsertRowid);
-  logActivity(id, req.user, 'created', 'Immobilie angelegt (Eingang)');
-  saveFiles(id, files, req.user);
+  const { id } = await get(
+    `INSERT INTO properties (${cols.join(', ')}, status, created_by, created_at, updated_at) VALUES (${cols.map(() => '?').join(', ')}, 'eingang', ?, ?, ?) RETURNING id`,
+    ...cols.map((c) => fields[c]), req.user, now(), now(),
+  );
+  await logActivity(id, req.user, 'created', 'Immobilie angelegt (Eingang)');
+  await saveFiles(id, files, req.user);
   const autoAnalyze = req.body?.analyze !== 'false' && aiEnabled() && files.some((f) => f.mimetype === 'application/pdf');
   if (autoAnalyze) {
-    db.prepare("UPDATE properties SET ai_status = 'running' WHERE id = ?").run(id);
+    await all("UPDATE properties SET ai_status = 'running' WHERE id = ?", id);
     startAnalysis(id, req.user);
   }
-  res.status(201).json(fullProperty(id));
-});
+  res.status(201).json(await fullProperty(id));
+}));
 
-app.get('/api/properties/:id', (req, res) => {
-  const id = getId(req, res);
-  if (id != null) res.json(fullProperty(id));
-});
+app.get('/api/properties/:id', h(async (req, res) => {
+  const id = await getId(req, res);
+  if (id != null) res.json(await fullProperty(id));
+}));
 
-app.patch('/api/properties/:id', (req, res) => {
-  const id = getId(req, res);
+app.patch('/api/properties/:id', h(async (req, res) => {
+  const id = await getId(req, res);
   if (id == null) return;
   const fields = cleanFields(req.body || {});
   if ('title' in fields && !fields.title) return res.status(400).json({ error: 'Titel darf nicht leer sein' });
   const cols = Object.keys(fields);
   if (cols.length) {
-    db.prepare(`UPDATE properties SET ${cols.map((c) => `${c} = ?`).join(', ')}, updated_at = datetime('now') WHERE id = ?`).run(...cols.map((c) => fields[c]), id);
+    await all(`UPDATE properties SET ${cols.map((c) => `${c} = ?`).join(', ')}, updated_at = ? WHERE id = ?`, ...cols.map((c) => fields[c]), now(), id);
   }
-  res.json(fullProperty(id));
-});
+  res.json(await fullProperty(id));
+}));
 
-app.put('/api/properties/:id/status', (req, res) => {
-  const id = getId(req, res);
+app.put('/api/properties/:id/status', h(async (req, res) => {
+  const id = await getId(req, res);
   if (id == null) return;
   const status = req.body?.status;
   if (!STATUS_KEYS.includes(status)) return res.status(400).json({ error: 'Unbekannter Status' });
-  const old = db.prepare('SELECT status FROM properties WHERE id = ?').get(id).status;
+  const old = (await get('SELECT status FROM properties WHERE id = ?', id)).status;
   if (old !== status) {
-    db.prepare("UPDATE properties SET status = ?, updated_at = datetime('now') WHERE id = ?").run(status, id);
+    await all('UPDATE properties SET status = ?, updated_at = ? WHERE id = ?', status, now(), id);
     const note = req.body?.note ? ` – ${String(req.body.note).slice(0, 500)}` : '';
-    logActivity(id, req.user, 'status', `Status: ${statusLabel(old)} → ${statusLabel(status)}${note}`);
+    await logActivity(id, req.user, 'status', `Status: ${statusLabel(old)} → ${statusLabel(status)}${note}`);
   }
-  res.json(fullProperty(id));
-});
+  res.json(await fullProperty(id));
+}));
 
-app.delete('/api/properties/:id', (req, res) => {
-  const id = getId(req, res);
+app.delete('/api/properties/:id', h(async (req, res) => {
+  const id = await getId(req, res);
   if (id == null) return;
-  const files = db.prepare('SELECT stored_name FROM files WHERE property_id = ?').all(id);
-  db.prepare('DELETE FROM properties WHERE id = ?').run(id);
-  for (const f of files) fs.rm(path.join(UPLOAD_DIR, f.stored_name), { force: true }, () => {});
+  const files = await all('SELECT stored_name FROM files WHERE property_id = ?', id);
+  await all('DELETE FROM properties WHERE id = ?', id);
+  await remove(files.map((f) => f.stored_name));
   res.json({ ok: true });
-});
+}));
 
-app.post('/api/properties/:id/files', upload.array('files'), (req, res) => {
-  const id = getId(req, res);
+app.post('/api/properties/:id/files', upload.array('files'), h(async (req, res) => {
+  const id = await getId(req, res);
   if (id == null) return;
   const kind = ['expose', 'image', 'doc'].includes(req.body?.kind) ? req.body.kind : undefined;
-  saveFiles(id, req.files || [], req.user, kind);
-  db.prepare("UPDATE properties SET updated_at = datetime('now') WHERE id = ?").run(id);
-  res.json(fullProperty(id));
-});
+  await store(req.files || []);
+  await saveFiles(id, req.files || [], req.user, kind);
+  await touch(id);
+  res.json(await fullProperty(id));
+}));
 
-app.patch('/api/files/:fileId', (req, res) => {
-  const f = db.prepare('SELECT * FROM files WHERE id = ?').get(Number(req.params.fileId));
+app.patch('/api/files/:fileId', h(async (req, res) => {
+  const f = await get('SELECT * FROM files WHERE id = ?', toId(req.params.fileId));
   if (!f) return res.status(404).json({ error: 'Datei nicht gefunden' });
   if (req.body?.is_cover) {
-    db.prepare('UPDATE files SET is_cover = 0 WHERE property_id = ?').run(f.property_id);
-    db.prepare('UPDATE files SET is_cover = 1 WHERE id = ?').run(f.id);
+    await all('UPDATE files SET is_cover = CASE WHEN id = ? THEN 1 ELSE 0 END WHERE property_id = ?', f.id, f.property_id);
   }
-  if (['expose', 'image', 'doc'].includes(req.body?.kind)) db.prepare('UPDATE files SET kind = ? WHERE id = ?').run(req.body.kind, f.id);
-  res.json(fullProperty(f.property_id));
-});
+  if (['expose', 'image', 'doc'].includes(req.body?.kind)) await all('UPDATE files SET kind = ? WHERE id = ?', req.body.kind, f.id);
+  res.json(await fullProperty(f.property_id));
+}));
 
-app.delete('/api/files/:fileId', (req, res) => {
-  const f = db.prepare('SELECT * FROM files WHERE id = ?').get(Number(req.params.fileId));
+app.delete('/api/files/:fileId', h(async (req, res) => {
+  const f = await get('SELECT * FROM files WHERE id = ?', toId(req.params.fileId));
   if (!f) return res.status(404).json({ error: 'Datei nicht gefunden' });
-  db.prepare('DELETE FROM files WHERE id = ?').run(f.id);
-  fs.rm(path.join(UPLOAD_DIR, f.stored_name), { force: true }, () => {});
-  res.json(fullProperty(f.property_id));
-});
+  await all('DELETE FROM files WHERE id = ?', f.id);
+  await remove([f.stored_name]);
+  res.json(await fullProperty(f.property_id));
+}));
 
-app.put('/api/properties/:id/rating', (req, res) => {
-  const id = getId(req, res);
+app.put('/api/properties/:id/rating', h(async (req, res) => {
+  const id = await getId(req, res);
   if (id == null) return;
   const scores = {};
   for (const c of CRITERIA) {
@@ -304,46 +340,45 @@ app.put('/api/properties/:id/rating', (req, res) => {
   }
   const verdict = ['ja', 'vielleicht', 'nein'].includes(req.body?.verdict) ? req.body.verdict : null;
   const comment = req.body?.comment ? String(req.body.comment).slice(0, 5000) : null;
-  db.prepare(`INSERT INTO ratings (property_id, user, scores, verdict, comment, updated_at) VALUES (?, ?, ?, ?, ?, datetime('now'))
-    ON CONFLICT(property_id, user) DO UPDATE SET scores = excluded.scores, verdict = excluded.verdict, comment = excluded.comment, updated_at = excluded.updated_at`)
-    .run(id, req.user, JSON.stringify(scores), verdict, comment);
-  db.prepare("UPDATE properties SET updated_at = datetime('now') WHERE id = ?").run(id);
-  res.json(fullProperty(id));
-});
+  await all(`INSERT INTO ratings (property_id, "user", scores, verdict, comment, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(property_id, "user") DO UPDATE SET scores = excluded.scores, verdict = excluded.verdict, comment = excluded.comment, updated_at = excluded.updated_at`,
+  id, req.user, JSON.stringify(scores), verdict, comment, now());
+  await touch(id);
+  res.json(await fullProperty(id));
+}));
 
-app.post('/api/properties/:id/comments', (req, res) => {
-  const id = getId(req, res);
+app.post('/api/properties/:id/comments', h(async (req, res) => {
+  const id = await getId(req, res);
   if (id == null) return;
   const text = String(req.body?.text || '').trim().slice(0, 5000);
   if (!text) return res.status(400).json({ error: 'Kommentar ist leer' });
-  logActivity(id, req.user, 'comment', text);
-  res.json(fullProperty(id));
-});
+  await logActivity(id, req.user, 'comment', text);
+  res.json(await fullProperty(id));
+}));
 
-app.post('/api/properties/:id/analyze', (req, res) => {
-  const id = getId(req, res);
+app.post('/api/properties/:id/analyze', h(async (req, res) => {
+  const id = await getId(req, res);
   if (id == null) return;
   if (!aiEnabled()) return res.status(400).json({ error: 'KI-Analyse ist nicht konfiguriert (ANTHROPIC_API_KEY fehlt)' });
-  if (!db.prepare("SELECT 1 FROM files WHERE property_id = ? AND kind = 'expose' AND mime = 'application/pdf'").get(id)) {
+  if (!(await get("SELECT 1 FROM files WHERE property_id = ? AND kind = 'expose' AND mime = 'application/pdf'", id))) {
     return res.status(400).json({ error: 'Bitte zuerst ein Exposé als PDF hochladen' });
   }
-  db.prepare("UPDATE properties SET ai_status = 'running', ai_error = NULL WHERE id = ?").run(id);
+  await all("UPDATE properties SET ai_status = 'running', ai_error = NULL WHERE id = ?", id);
   startAnalysis(id, req.user);
-  res.status(202).json(fullProperty(id));
-});
+  res.status(202).json(await fullProperty(id));
+}));
 
 app.use((err, req, res, next) => {
   if (err instanceof multer.MulterError) return res.status(400).json({ error: `Upload-Fehler: ${err.message}` });
   console.error(err);
-  res.status(500).json({ error: 'Interner Fehler' });
+  res.status(500).json({ error: err.userMessage || 'Interner Fehler' });
 });
 
 // ---------- Frontend ----------
 app.use(express.static(path.resolve('public')));
 app.get(/^\/(?!api|files).*/, (req, res) => res.sendFile(path.resolve('public/index.html')));
 
-// Hängengebliebene Analysen nach Neustart zurücksetzen
-db.prepare("UPDATE properties SET ai_status = 'error', ai_error = 'Analyse durch Neustart unterbrochen' WHERE ai_status = 'running'").run();
+ready().catch((err) => console.error('Datenbank nicht erreichbar:', err.message));
 
 app.listen(PORT, () => {
   console.log(`Immo-App läuft auf http://localhost:${PORT}`);

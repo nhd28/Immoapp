@@ -5,20 +5,18 @@ services:
     name: immo-pipeline
     runtime: node
     region: frankfurt          # Server in Deutschland/EU
-    plan: starter              # nötig für die dauerhafte Festplatte (Free-Plan hat keine Disks)
+    plan: free                 # Daten liegen bei Supabase; Bezahlvariante mit Festplatte: siehe README
     buildCommand: npm ci --omit=dev
     startCommand: npm start
     healthCheckPath: /healthz
     autoDeploy: true
-    disk:
-      name: immo-data
-      mountPath: /var/data     # Datenbank + hochgeladene Exposés/Bilder
-      sizeGB: 5
     envVars:
       - key: NODE_VERSION
         value: "22"
-      - key: DATA_DIR
-        value: /var/data
+      - key: DATABASE_URL
+        sync: false            # Supabase → Connect → Session pooler, mit eingesetztem Passwort
+      - key: SUPABASE_SECRET_KEY
+        sync: false            # Supabase → Project Settings → API Keys → Secret key
       - key: APP_USERS
         sync: false            # wird beim Anlegen abgefragt, z. B. DeinName,Matthias
       - key: APP_PASSWORD
