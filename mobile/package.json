@@ -3,6 +3,7 @@
   "private": true,
   "description": "Native iOS/Android-Hülle (Capacitor) für die Immo-Pipeline",
   "scripts": {
+    "capacitor:copy:before": "node scripts/server-url.mjs",
     "sync": "cap sync",
     "android": "cap open android",
     "ios": "cap open ios",

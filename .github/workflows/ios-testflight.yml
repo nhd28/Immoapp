@@ -2,7 +2,7 @@ name: iOS-App zu TestFlight hochladen
 
 # Manuell starten: Actions → "iOS-App zu TestFlight hochladen" → Run workflow.
 # Benötigt die Secrets APPSTORE_API_KEY_ID, APPSTORE_API_ISSUER_ID, APPSTORE_API_KEY_P8 und APPLE_TEAM_ID
-# sowie die Variable IMMO_SERVER_URL (siehe mobile/README.md).
+# (siehe mobile/README.md). Die Variable IMMO_SERVER_URL ist nur für eine eigene Domain nötig.
 on:
   workflow_dispatch:
 
@@ -22,7 +22,7 @@ jobs:
       - name: Konfiguration prüfen
         run: |
           missing=""
-          for v in IMMO_SERVER_URL APPLE_TEAM_ID API_KEY_ID API_ISSUER_ID; do
+          for v in APPLE_TEAM_ID API_KEY_ID API_ISSUER_ID; do
             [ -z "${!v}" ] && missing="$missing $v"
           done
           if [ -n "$missing" ]; then echo "::error::Fehlende Konfiguration:$missing (siehe mobile/README.md)"; exit 1; fi

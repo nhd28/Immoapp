@@ -44,7 +44,8 @@ setInterval(() => {
   for (const [ip, f] of loginFails) if (f.until < Date.now()) loginFails.delete(ip);
 }, LOGIN_WINDOW).unref();
 
-app.get('/healthz', (req, res) => res.type('text').send('ok'));
+// CORS offen, damit die native App die eingegebene Adresse prüfen kann
+app.get('/healthz', (req, res) => res.set('Access-Control-Allow-Origin', '*').type('text').send('ok'));
 
 app.get('/api/config', (req, res) => {
   res.json({ users: USERS, passwordRequired: Boolean(PASSWORD), user: readUser(req), statuses: STATUSES, criteria: CRITERIA, aiEnabled: aiEnabled() });

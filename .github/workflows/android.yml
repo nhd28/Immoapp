@@ -33,7 +33,7 @@ jobs:
       - name: Server-Adresse prüfen
         run: |
           if [ -z "$IMMO_SERVER_URL" ]; then
-            echo "::warning::IMMO_SERVER_URL ist nicht gesetzt – die App zeigt nur einen Hinweis statt der Immo-Pipeline."
+            echo "IMMO_SERVER_URL ist nicht gesetzt – die App fragt beim ersten Start nach der Render-Adresse."
           else
             echo "App lädt: $IMMO_SERVER_URL"
           fi

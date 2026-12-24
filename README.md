@@ -51,8 +51,8 @@ Alle Daten (SQLite-Datenbank + Uploads) liegen in `./data` (über `DATA_DIR` än
    - `APP_USERS` – eure Namen, z. B. `DeinName,Matthias` (nur diese können sich anmelden),
    - `APP_PASSWORD` – euer gemeinsames Passwort (Pflicht, lang und zufällig wählen),
    - `ANTHROPIC_API_KEY` – optional für die KI-Analyse.
-4. Die Adresse (`https://immo-pipeline-xxxx.onrender.com`) an Matthias schicken und in GitHub als
-   Variable `IMMO_SERVER_URL` für die native App eintragen (siehe `mobile/README.md`).
+4. Die Adresse (`https://immo-pipeline-xxxx.onrender.com`) an Matthias schicken. In der nativen App
+   gebt ihr sie beim ersten Start ein (siehe `mobile/README.md`).
 
 Kosten (Stand Ende 2025, bitte auf render.com/pricing prüfen): *Starter*-Instanz (7 $/Monat) + Festplatte (5 GB, ca. 0,25 $/GB/Monat). Der kostenlose Plan reicht
 nicht, weil er keine dauerhafte Festplatte hat – Exposés und Bewertungen würden bei jedem Neustart verloren gehen.

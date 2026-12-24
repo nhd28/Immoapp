@@ -10,10 +10,13 @@ Kamera aufnehmen, PDFs/Exposés im System-Viewer öffnen, Offline-Hinweis.
 ## 0. Voraussetzung: Server online
 
 Die Web-App muss per HTTPS erreichbar sein (siehe Haupt-README, Abschnitt „Hosting“), mit gesetztem
-`APP_PASSWORD`. Dann in GitHub unter **Settings → Secrets and variables → Actions → Variables**
-die Variable `IMMO_SERVER_URL` anlegen, z. B. `https://immo.example.com`.
+`APP_PASSWORD`. Beim ersten Start fragt die App nach der Adresse (`https://….onrender.com`) und merkt sie sich.
 
-> Das Repository ist öffentlich: Die Server-Adresse ist damit sichtbar. Geschützt ist die App durch
+Nur für eine **eigene Domain**: in GitHub unter **Settings → Secrets and variables → Actions → Variables**
+die Variable `IMMO_SERVER_URL` anlegen, z. B. `https://immo.example.com`, und die App neu bauen. Die Adresse
+ist dann fest eingebaut und wird nicht mehr abgefragt.
+
+> Das Repository ist öffentlich: Eine dort hinterlegte Server-Adresse ist damit sichtbar. Geschützt ist die App durch
 > das Passwort. Signierschlüssel gehören ausschließlich in **Secrets**, nie ins Repo.
 
 ## Android

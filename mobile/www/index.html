@@ -7,14 +7,63 @@
   <style>
     body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #0f766e; color: #fff;
       font: 16px/1.5 system-ui, -apple-system, sans-serif; text-align: center; padding: 24px; box-sizing: border-box; }
-    code { background: rgb(0 0 0 / 25%); padding: 2px 6px; border-radius: 4px; }
+    form { width: 100%; max-width: 360px; }
+    label { display: block; margin-bottom: 8px; }
+    input, button { font: inherit; width: 100%; box-sizing: border-box; padding: 12px; border-radius: 10px; border: 0; }
+    button { margin-top: 12px; background: #0b1120; color: #fff; font-weight: 600; }
+    button:disabled { opacity: .6; }
+    #error { min-height: 3em; }
   </style>
 </head>
 <body>
-  <div>
+  <form id="form" hidden novalidate>
     <h1>Immo-Pipeline</h1>
-    <p>Diese App-Version wurde ohne Server-Adresse gebaut.</p>
-    <p>Bitte mit <code>IMMO_SERVER_URL=https://…</code> neu bauen.</p>
-  </div>
+    <label for="url">Adresse eures Immo-Servers</label>
+    <input id="url" type="url" inputmode="url" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="immo-pipeline-xxxx.onrender.com" />
+    <button id="go">Verbinden</button>
+    <p id="error" role="alert"></p>
+  </form>
+  <script src="server.js"></script>
+  <script>
+    const KEY = 'immoServer';
+    const form = document.getElementById('form');
+    const input = document.getElementById('url');
+    const button = document.getElementById('go');
+    const error = document.getElementById('error');
+    const saved = window.IMMO_SERVER || localStorage.getItem(KEY);
+    // replace: die Zurück-Taste soll nicht auf dieser Seite landen
+    const open = (origin) => location.replace(origin + '/');
+
+    if (saved && (window.IMMO_SERVER || location.hash !== '#adresse')) open(saved);
+    else { input.value = saved || ''; form.hidden = false; }
+
+    function parse(text) {
+      try {
+        const url = new URL('https://' + text.trim().replace(/^https?:\/\//i, ''));
+        return url.hostname.endsWith('.onrender.com') ? url.origin : null;
+      } catch { return null; }
+    }
+
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      error.textContent = '';
+      const origin = parse(input.value);
+      if (!origin) { error.textContent = 'Bitte die Render-Adresse eingeben, sie endet auf .onrender.com.'; return; }
+      button.disabled = true;
+      button.textContent = 'Verbinde …';
+      const abort = new AbortController();
+      const timer = setTimeout(() => abort.abort(), 20000);
+      try {
+        const res = await fetch(origin + '/healthz', { signal: abort.signal });
+        if (!res.ok || (await res.text()) !== 'ok') throw new Error();
+        localStorage.setItem(KEY, origin);
+        open(origin);
+      } catch {
+        error.textContent = 'Unter dieser Adresse antwortet keine Immo-Pipeline. Adresse und Internet prüfen.';
+        button.disabled = false;
+        button.textContent = 'Verbinden';
+      } finally { clearTimeout(timer); }
+    };
+  </script>
 </body>
 </html>
