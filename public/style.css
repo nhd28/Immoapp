@@ -62,6 +62,8 @@ input, select, textarea {
   width: 100%; padding: .55em .7em; border: 1px solid var(--border); border-radius: 8px;
   background: var(--surface-2);
 }
+/* unter 16px zoomt Safari auf dem iPhone beim Antippen in die Seite */
+@media (pointer: coarse) { input, select, textarea { font-size: 16px; } }
 input:focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 textarea { resize: vertical; min-height: 4.5em; }
 label { display: block; font-size: .8rem; color: var(--muted); margin-bottom: .25em; }

@@ -81,6 +81,20 @@ function route() {
   renderHome();
 }
 
+// Beim Zurückkehren in die App neu laden, damit Änderungen des anderen sichtbar werden
+// (als Home-Bildschirm-App gibt es keinen Neu-laden-Knopf). Ungespeicherte Eingaben bleiben stehen.
+let dirty = false;
+for (const type of ['input', 'click']) {
+  $app.addEventListener(type, (e) => {
+    if (type === 'input' || e.target.closest('.star-input, .verdict-pick, [data-upload]')) dirty = true;
+  }, true);
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden || !CONFIG?.user || dirty || document.querySelector('.modal-bg, .lightbox')) return;
+  const m = /^#\/p\/(\d+)/.exec(location.hash);
+  if (m) renderDetail(Number(m[1]), true, true); else renderHome(true);
+});
+
 function topbar() {
   return `<header class="topbar"><div class="topbar-inner">
     <a class="brand" href="#/"><span class="brand-logo"><svg width="18" height="18" viewBox="0 0 32 32"><path d="M5 16 16 7l11 9v11h-7v-7h-8v7H5z" fill="white"/></svg></span>Immo-Pipeline</a>
@@ -125,8 +139,10 @@ function renderLogin() {
 }
 
 // ---------- Übersicht ----------
-async function renderHome() {
-  try { PROPS = await api('/api/properties'); } catch (e) { return fail(e); }
+async function renderHome(background = false) {
+  try { PROPS = await api('/api/properties'); } catch (e) { if (!background) fail(e); return; }
+  if (background && (dirty || location.hash.startsWith('#/p/'))) return;
+  dirty = false;
   const q = ui.search.toLowerCase();
   const list = PROPS.filter((p) => (!q || [p.title, p.city, p.address, p.type].join(' ').toLowerCase().includes(q))
     && (!ui.hideClosed || !['abgelehnt', 'gekauft'].includes(p.status) || ui.view === 'board'));
@@ -306,10 +322,12 @@ function openNewDialog() {
 
 // ---------- Detailansicht ----------
 let pollTimer;
-async function renderDetail(id, keepScroll = false) {
+async function renderDetail(id, keepScroll = false, background = false) {
   clearTimeout(pollTimer);
   let p;
-  try { p = await api(`/api/properties/${id}`); } catch (e) { fail(e); location.hash = '#/'; return; }
+  try { p = await api(`/api/properties/${id}`); } catch (e) { if (!background) { fail(e); location.hash = '#/'; } return; }
+  if (background && (dirty || !location.hash.startsWith(`#/p/${id}`))) return;
+  dirty = false;
   const y = window.scrollY;
   const images = p.files.filter((f) => f.kind === 'image');
   const docs = p.files.filter((f) => f.kind !== 'image');
